@@ -1,34 +1,54 @@
 !======================================================================
-! CORESW1 - Cisco L3 switch configuration (HSRP active, STP root)
+! CORESW1 - Cisco L3 switch (VTP server, STP root, HSRP active)
 ! Items marked <...> or "ASSUMED" must be checked before use
-!
-! ASSUMED (not in the table): SVI masks (/24, except Vlan20 = /23),
-! HSRP virtual IPs (.62 for Vlan10/99, .254 for Vlan20/40),
-! inter-switch link Gi0/1, VLAN names.
+! Apply CORESW1 FIRST: it creates the VLANs that VTP then propagates
 !======================================================================
 hostname CORESW1
 !
 ip routing
+ip domain-name sae501.org
 !
-spanning-tree mode rapid-pvst
-spanning-tree vlan 10,20,30,40,99,100,200,300 priority 4096
+! --- SSH management (generate the key manually: crypto key generate rsa modulus 2048)
+ip ssh version 2
+username <ADMIN_USER> privilege 15 secret <ADMIN_PASSWORD>
 !
+!----------------------------------------------------------------------
+! VTPv2 - domain sae501.org (server)
+!----------------------------------------------------------------------
+vtp mode server
+vtp domain sae501.org
+vtp version 2
+vtp password <VTP_PASSWORD>
+!
+!----------------------------------------------------------------------
+! VLANs (created here, propagated by VTP to CORESW2 / ACCSW1 / ACCSW2)
+!----------------------------------------------------------------------
 vlan 10
- name VLAN10
+ name Servers
 vlan 20
- name VLAN20
+ name Clients
 vlan 30
- name DMZ-PUB
+ name DMZ
 vlan 40
- name VLAN40
+ name Guest
+vlan 50
+ name IoT
 vlan 99
- name VLAN99
+ name Management
 vlan 100
- name UPLINK-EDGE1
+ name CORESW1-EDGE1
 vlan 200
- name UPLINK-EDGE2
+ name CORESW2-EDGE2
 vlan 300
- name IBGP-EDGES
+ name IBGP_peering
+vlan 666
+ name Blackhole
+!
+!----------------------------------------------------------------------
+! Rapid-PVST - CORESW1 root (1st), CORESW2 secondary (2nd)
+!----------------------------------------------------------------------
+spanning-tree mode rapid-pvst
+spanning-tree vlan 10,20,30,40,50,99,100,200,300 priority 4096
 !
 !----------------------------------------------------------------------
 ! Tracking of EDGE1 Gi0/1.100 (used by the HSRP groups)
@@ -41,37 +61,82 @@ ip sla schedule 10 life forever start-time now
 track 1 ip sla 10 reachability
 !
 !----------------------------------------------------------------------
-! Gi0/0 - trunk to EDGE1 (DMZ public, core uplink, iBGP transit)
+! Trunks (nonegotiate, native VLAN 666)
+! If "switchport trunk encapsulation dot1q" is rejected by your platform,
+! remove those lines.
 !----------------------------------------------------------------------
-interface GigabitEthernet0/0
+! CORESW1 <-> CORESW2 : LACP Port-Channel (Gi0/1 <-> Gi0/1)
+interface GigabitEthernet0/1
+ description Member of Po1 to CORESW2 Gi0/1
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport nonegotiate
+ channel-group 1 mode active
+ no shutdown
+!
+interface Port-channel1
+ description LACP trunk to CORESW2
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport nonegotiate
+ switchport trunk native vlan 666
+ switchport trunk allowed vlan 10,20,30,40,50,99,300
+!
+! CORESW1 <-> EDGE1
+interface GigabitEthernet0/48
  description Trunk to EDGE1 Gi0/1
  switchport trunk encapsulation dot1q
  switchport mode trunk
+ switchport nonegotiate
+ switchport trunk native vlan 666
  switchport trunk allowed vlan 30,100,300
  no shutdown
 !
-!----------------------------------------------------------------------
-! Gi0/1 - ASSUMED inter-switch trunk to CORESW2 (HSRP, DMZ, iBGP transit)
-!----------------------------------------------------------------------
-interface GigabitEthernet0/1
- description Trunk to CORESW2
+! CORESW1 <-> ACCSW1
+interface GigabitEthernet0/6
+ description Trunk to ACCSW1 Gi0/2
  switchport trunk encapsulation dot1q
  switchport mode trunk
- switchport trunk allowed vlan 10,20,30,40,99,300
+ switchport nonegotiate
+ switchport trunk native vlan 666
+ switchport trunk allowed vlan 10,20,30,40,50,99
  no shutdown
+!
+! CORESW1 <-> ACCSW2
+interface GigabitEthernet0/4
+ description Trunk to ACCSW2 Gi0/4
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport nonegotiate
+ switchport trunk native vlan 666
+ switchport trunk allowed vlan 10,20,30,40,50,99
+ no shutdown
+!
+!----------------------------------------------------------------------
+! Unused ports -> Blackhole VLAN 666 + shutdown
+! ASSUMED 48-port switch: adjust the range, and EXCLUDE any port that
+! carries a device (HQFWSRV, servers...) not listed in the tables.
+!----------------------------------------------------------------------
+interface range GigabitEthernet0/2 - 3 , GigabitEthernet0/5 , GigabitEthernet0/7 - 47
+ switchport mode access
+ switchport access vlan 666
+ switchport nonegotiate
+ shutdown
 !
 !----------------------------------------------------------------------
 ! SVI - L3 uplink to EDGE1
 !----------------------------------------------------------------------
 interface Vlan100
- description Uplink L3 to EDGE1 Gi0/1.100
+ description CORESW1-EDGE1 (L3 link to EDGE1 Gi0/1.100)
  ip address 10.8.254.1 255.255.255.252
  no shutdown
 !
 !----------------------------------------------------------------------
 ! SVI - HSRP active (priority 110, preempt, track EDGE1 link)
+! (VLAN 30 DMZ = L2 only, VLAN 300 = L2 transit only: no SVI)
 !----------------------------------------------------------------------
 interface Vlan10
+ description Servers
  ip address 10.8.10.60 255.255.255.0
  standby version 2
  standby 10 ip 10.8.10.62
@@ -81,6 +146,7 @@ interface Vlan10
  no shutdown
 !
 interface Vlan20
+ description Clients
  ip address 10.8.21.252 255.255.254.0
  standby version 2
  standby 20 ip 10.8.21.254
@@ -90,6 +156,7 @@ interface Vlan20
  no shutdown
 !
 interface Vlan40
+ description Guest
  ip address 10.8.40.252 255.255.255.0
  standby version 2
  standby 40 ip 10.8.40.254
@@ -99,6 +166,7 @@ interface Vlan40
  no shutdown
 !
 interface Vlan99
+ description Management
  ip address 10.8.99.60 255.255.255.0
  standby version 2
  standby 99 ip 10.8.99.62
@@ -108,16 +176,44 @@ interface Vlan99
  no shutdown
 !
 !----------------------------------------------------------------------
+! VLAN 50 IoT - isolated, no routing (ASSUMED: SVI on CORESW1 only,
+! gateway 10.8.50.254, ACL blocks everything except DHCP / ping to gateway)
+!----------------------------------------------------------------------
+ip access-list extended ACL-IOT-IN
+ remark Anti-bounce: IoT can only do DHCP and reach its own gateway
+ permit udp any eq bootpc any eq bootps
+ permit icmp 10.8.50.0 0.0.0.255 host 10.8.50.254
+ deny   ip any any log
+!
+interface Vlan50
+ description IoT (isolated)
+ ip address 10.8.50.254 255.255.255.0
+ ip access-group ACL-IOT-IN in
+ no ip redirects
+ no ip proxy-arp
+ no shutdown
+!
+!----------------------------------------------------------------------
 ! Default route towards EDGE1
 !----------------------------------------------------------------------
 ip route 0.0.0.0 0.0.0.0 10.8.254.2
 !
-! Access ports (users, servers, HQFWSRV vNICs) are not part of the table:
-! add them with "switchport mode access" + "switchport access vlan <id>"
+!----------------------------------------------------------------------
+! SSH only, from the Management VLAN 99
+!----------------------------------------------------------------------
+ip access-list standard ACL-SSH-VTY
+ permit 10.8.99.0 0.0.0.255
+ deny   any log
+!
+line vty 0 15
+ access-class ACL-SSH-VTY in
+ transport input ssh
+ login local
 !
 end
 !
 ! ---------------------------- Verification ---------------------------
-! show standby brief  (Active on all SVIs) ; show track 1
-! show spanning-tree root ; show interfaces trunk
+! show vtp status ; show vlan brief
+! show etherchannel summary ; show interfaces trunk
+! show spanning-tree root ; show standby brief ; show track 1
 ! show ip route 0.0.0.0 ; ping 10.8.254.2

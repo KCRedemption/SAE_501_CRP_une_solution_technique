@@ -1,0 +1,93 @@
+!======================================================================
+! ACCSW1 - Cisco L2 access switch (VTP client)
+! Items marked <...> or "ASSUMED" must be checked before use
+!======================================================================
+hostname ACCSW1
+!
+ip domain-name sae501.org
+ip ssh version 2
+username <ADMIN_USER> privilege 15 secret <ADMIN_PASSWORD>
+!
+!----------------------------------------------------------------------
+! VTPv2 - domain sae501.org (client): VLANs come from the CORESW
+!----------------------------------------------------------------------
+vtp mode client
+vtp domain sae501.org
+vtp version 2
+vtp password <VTP_PASSWORD>
+!
+spanning-tree mode rapid-pvst
+!
+!----------------------------------------------------------------------
+! Trunks (nonegotiate, native VLAN 666)
+! If "switchport trunk encapsulation dot1q" is rejected by your platform,
+! remove those lines.
+!----------------------------------------------------------------------
+! ACCSW1 <-> CORESW1 Gi0/6
+interface GigabitEthernet0/2
+ description Trunk to CORESW1 Gi0/6
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport nonegotiate
+ switchport trunk native vlan 666
+ switchport trunk allowed vlan 10,20,30,40,50,99
+ no shutdown
+!
+! ACCSW1 <-> CORESW2 Gi0/6
+interface GigabitEthernet0/4
+ description Trunk to CORESW2 Gi0/6
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport nonegotiate
+ switchport trunk native vlan 666
+ switchport trunk allowed vlan 10,20,30,40,50,99
+ no shutdown
+!
+! ACCSW1 <-> B4SRV1 (via patch panel out16 / out29, "gauche blanc")
+! ASSUMED: trunk carrying the same VLANs as the uplinks - adjust to what
+! the B4SRV1 hypervisor really needs
+interface GigabitEthernet0/6
+ description Trunk to B4SRV1
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport nonegotiate
+ switchport trunk native vlan 666
+ switchport trunk allowed vlan 10,20,30,40,50,99
+ spanning-tree portfast trunk
+ no shutdown
+!
+!----------------------------------------------------------------------
+! Unused ports -> Blackhole VLAN 666 + shutdown
+! ASSUMED 24-port switch: adjust the range, and EXCLUDE any port used by a
+! client / device that is not listed in the tables.
+!----------------------------------------------------------------------
+interface range GigabitEthernet0/1 , GigabitEthernet0/3 , GigabitEthernet0/5 , GigabitEthernet0/7 - 24
+ switchport mode access
+ switchport access vlan 666
+ switchport nonegotiate
+ shutdown
+!
+!----------------------------------------------------------------------
+! Management (VLAN 99) - ASSUMED address 10.8.99.11/24
+!----------------------------------------------------------------------
+interface Vlan99
+ description Management
+ ip address 10.8.99.11 255.255.255.0
+ no shutdown
+!
+ip default-gateway 10.8.99.62
+!
+ip access-list standard ACL-SSH-VTY
+ permit 10.8.99.0 0.0.0.255
+ deny   any log
+!
+line vty 0 15
+ access-class ACL-SSH-VTY in
+ transport input ssh
+ login local
+!
+end
+!
+! ---------------------------- Verification ---------------------------
+! show vtp status ; show vlan brief ; show interfaces trunk
+! show spanning-tree ; ping 10.8.99.62
