@@ -1,0 +1,123 @@
+!======================================================================
+! CORESW1 - Cisco L3 switch configuration (HSRP active, STP root)
+! Items marked <...> or "ASSUMED" must be checked before use
+!
+! ASSUMED (not in the table): SVI masks (/24, except Vlan20 = /23),
+! HSRP virtual IPs (.62 for Vlan10/99, .254 for Vlan20/40),
+! inter-switch link Gi0/1, VLAN names.
+!======================================================================
+hostname CORESW1
+!
+ip routing
+!
+spanning-tree mode rapid-pvst
+spanning-tree vlan 10,20,30,40,99,100,200,300 priority 4096
+!
+vlan 10
+ name VLAN10
+vlan 20
+ name VLAN20
+vlan 30
+ name DMZ-PUB
+vlan 40
+ name VLAN40
+vlan 99
+ name VLAN99
+vlan 100
+ name UPLINK-EDGE1
+vlan 200
+ name UPLINK-EDGE2
+vlan 300
+ name IBGP-EDGES
+!
+!----------------------------------------------------------------------
+! Tracking of EDGE1 Gi0/1.100 (used by the HSRP groups)
+!----------------------------------------------------------------------
+ip sla 10
+ icmp-echo 10.8.254.2 source-ip 10.8.254.1
+ frequency 5
+ip sla schedule 10 life forever start-time now
+!
+track 1 ip sla 10 reachability
+!
+!----------------------------------------------------------------------
+! Gi0/0 - trunk to EDGE1 (DMZ public, core uplink, iBGP transit)
+!----------------------------------------------------------------------
+interface GigabitEthernet0/0
+ description Trunk to EDGE1 Gi0/1
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk allowed vlan 30,100,300
+ no shutdown
+!
+!----------------------------------------------------------------------
+! Gi0/1 - ASSUMED inter-switch trunk to CORESW2 (HSRP, DMZ, iBGP transit)
+!----------------------------------------------------------------------
+interface GigabitEthernet0/1
+ description Trunk to CORESW2
+ switchport trunk encapsulation dot1q
+ switchport mode trunk
+ switchport trunk allowed vlan 10,20,30,40,99,300
+ no shutdown
+!
+!----------------------------------------------------------------------
+! SVI - L3 uplink to EDGE1
+!----------------------------------------------------------------------
+interface Vlan100
+ description Uplink L3 to EDGE1 Gi0/1.100
+ ip address 10.8.254.1 255.255.255.252
+ no shutdown
+!
+!----------------------------------------------------------------------
+! SVI - HSRP active (priority 110, preempt, track EDGE1 link)
+!----------------------------------------------------------------------
+interface Vlan10
+ ip address 10.8.10.60 255.255.255.0
+ standby version 2
+ standby 10 ip 10.8.10.62
+ standby 10 priority 110
+ standby 10 preempt
+ standby 10 track 1 decrement 20
+ no shutdown
+!
+interface Vlan20
+ ip address 10.8.21.252 255.255.254.0
+ standby version 2
+ standby 20 ip 10.8.21.254
+ standby 20 priority 110
+ standby 20 preempt
+ standby 20 track 1 decrement 20
+ no shutdown
+!
+interface Vlan40
+ ip address 10.8.40.252 255.255.255.0
+ standby version 2
+ standby 40 ip 10.8.40.254
+ standby 40 priority 110
+ standby 40 preempt
+ standby 40 track 1 decrement 20
+ no shutdown
+!
+interface Vlan99
+ ip address 10.8.99.60 255.255.255.0
+ standby version 2
+ standby 99 ip 10.8.99.62
+ standby 99 priority 110
+ standby 99 preempt
+ standby 99 track 1 decrement 20
+ no shutdown
+!
+!----------------------------------------------------------------------
+! Default route towards EDGE1
+!----------------------------------------------------------------------
+ip route 0.0.0.0 0.0.0.0 10.8.254.2
+!
+! Access ports (users, servers, HQFWSRV vNICs) are not part of the table:
+! add them with "switchport mode access" + "switchport access vlan <id>"
+!
+end
+!
+! ---------------------------- Verification ---------------------------
+! show standby brief  (Active on all SVIs) ; show track 1
+! show spanning-tree root ; show interfaces trunk
+! show ip route 0.0.0.0 ; ping 10.8.254.2

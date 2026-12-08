@@ -1,0 +1,147 @@
+!======================================================================
+! EDGE2 - Cisco IOS configuration
+! Items marked <...> or "ASSUMED" must be checked / replaced before use
+!======================================================================
+hostname EDGE2
+!
+!----------------------------------------------------------------------
+! Tracking of CORESW2 (used by HSRP)
+!----------------------------------------------------------------------
+ip sla 10
+ icmp-echo 10.8.254.5 source-ip 10.8.254.6
+ frequency 5
+ip sla schedule 10 life forever start-time now
+!
+track 10 ip sla 10 reachability
+!
+!----------------------------------------------------------------------
+! Physical interfaces (parents of the dot1q sub-interfaces)
+!----------------------------------------------------------------------
+interface GigabitEthernet0/0
+ description Trunk to WANRTR Gi0/1 (MAN + INET)
+ no ip address
+ no shutdown
+!
+interface GigabitEthernet0/1
+ description Trunk to CORESW2 Gi0/0 / EDGE1 (DMZ, core, iBGP)
+ no ip address
+ no shutdown
+!
+!----------------------------------------------------------------------
+! Gi0/0.15 - MAN (dot1q 15) - OSPF area 8, MD5, point-to-point, backup
+!----------------------------------------------------------------------
+interface GigabitEthernet0/0.15
+ description MAN to WANRTR Gi0/1.15 (backup path)
+ encapsulation dot1Q 15
+ ip address 10.8.254.17 255.255.255.252
+ ip ospf network point-to-point
+ ip ospf authentication message-digest
+ ip ospf message-digest-key 1 md5 <OSPF_MD5_KEY>
+ ip ospf cost 1000
+!
+!----------------------------------------------------------------------
+! Gi0/0.16 - INET (dot1q 16) - eBGP
+!----------------------------------------------------------------------
+interface GigabitEthernet0/0.16
+ description INET to WANRTR Gi0/1.16 (eBGP)
+ encapsulation dot1Q 16
+ ip address 31.8.126.13 255.255.255.252
+!
+!----------------------------------------------------------------------
+! Gi0/1.30 - Public DMZ (dot1q 30) - HSRP
+!----------------------------------------------------------------------
+interface GigabitEthernet0/1.30
+ description DMZ publique to CORESW2 Gi0/0
+ encapsulation dot1Q 30
+ ip address 217.8.160.5 255.255.255.248
+ standby version 2
+ standby 30 ip 217.8.160.6
+ standby 30 priority 100
+ standby 30 preempt
+ standby 30 track 10 decrement 20
+!
+!----------------------------------------------------------------------
+! Gi0/1.200 - Core link (dot1q 200)
+!----------------------------------------------------------------------
+interface GigabitEthernet0/1.200
+ description Liaison coeur to CORESW2 Vlan200
+ encapsulation dot1Q 200
+ ip address 10.8.254.6 255.255.255.252
+!
+!----------------------------------------------------------------------
+! Gi0/1.300 - iBGP peering with EDGE1 (dot1q 300)
+!----------------------------------------------------------------------
+interface GigabitEthernet0/1.300
+ description iBGP peering to EDGE1 Gi0/1.300
+ encapsulation dot1Q 300
+ ip address 10.8.254.10 255.255.255.252
+!
+!----------------------------------------------------------------------
+! Static route to the internal network via CORESW2
+!----------------------------------------------------------------------
+ip route 10.8.0.0 255.255.0.0 10.8.254.5
+!
+!----------------------------------------------------------------------
+! OSPF (process 1 ASSUMED) - area 8 on the MAN link only
+!----------------------------------------------------------------------
+router ospf 1
+ router-id 10.8.254.17
+ passive-interface default
+ no passive-interface GigabitEthernet0/0.15
+ network 10.8.254.16 0.0.0.3 area 8
+ redistribute static subnets route-map RM-STATIC-TO-OSPF
+!
+!----------------------------------------------------------------------
+! Prefix-lists / route-maps for BGP
+!----------------------------------------------------------------------
+ip prefix-list PL-OUT-INET seq 10 permit 217.8.160.0/29
+!
+! HQ LAN aggregate, redistributed into OSPF so REMFW / Remote can reach HQ
+ip prefix-list PL-HQ-LAN seq 10 permit 10.8.0.0/16
+!
+route-map RM-STATIC-TO-OSPF permit 10
+ match ip address prefix-list PL-HQ-LAN
+ set metric 1000
+ set metric-type type-2
+!
+route-map RM-INET-OUT permit 10
+ match ip address prefix-list PL-OUT-INET
+ set as-path prepend 65816 65816 65816
+!
+route-map RM-INET-IN permit 10
+ set local-preference 90
+!
+!----------------------------------------------------------------------
+! BGP - AS 65816
+!----------------------------------------------------------------------
+router bgp 65816
+ bgp router-id 10.8.254.10
+ bgp log-neighbor-changes
+ !
+ ! eBGP towards WANRTR over INET
+ neighbor 31.8.126.14 remote-as 65830
+ neighbor 31.8.126.14 description eBGP WANRTR INET
+ !
+ ! iBGP towards EDGE1
+ neighbor 10.8.254.9 remote-as 65816
+ neighbor 10.8.254.9 description iBGP EDGE1
+ !
+ address-family ipv4
+  network 217.8.160.0 mask 255.255.255.248
+  neighbor 31.8.126.14 activate
+  neighbor 31.8.126.14 route-map RM-INET-OUT out
+  neighbor 31.8.126.14 route-map RM-INET-IN in
+  neighbor 10.8.254.9 activate
+  neighbor 10.8.254.9 next-hop-self
+ exit-address-family
+!
+end
+!
+! ---------------------------- Verification ---------------------------
+! show ip ospf neighbor            (state FULL on Gi0/0.15)
+! show ip ospf interface Gi0/0.15  (MD5 auth, point-to-point)
+! show ip bgp summary              (eBGP + iBGP Established)
+! show ip bgp neighbors 31.8.126.14 advertised-routes
+! show standby brief               (VIP 217.8.160.6)
+! show track 10 ; show ip sla statistics 10
+! show ip route 10.8.0.0

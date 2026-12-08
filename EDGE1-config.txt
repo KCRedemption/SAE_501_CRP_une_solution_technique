@@ -1,0 +1,150 @@
+!======================================================================
+! EDGE1 - Cisco IOS configuration (nominal path, NAT/PAT, HSRP primary)
+! Items marked <...> or "ASSUMED" must be checked before use
+!======================================================================
+hostname EDGE1
+!
+!----------------------------------------------------------------------
+! Tracking of CORESW1 (used by HSRP)
+!----------------------------------------------------------------------
+ip sla 10
+ icmp-echo 10.8.254.1 source-ip 10.8.254.2
+ frequency 5
+ip sla schedule 10 life forever start-time now
+!
+track 10 ip sla 10 reachability
+!
+!----------------------------------------------------------------------
+! NAT / PAT for outbound internet traffic
+!----------------------------------------------------------------------
+ip access-list standard ACL-NAT-INSIDE
+ permit 10.8.0.0 0.0.255.255
+!
+ip nat inside source list ACL-NAT-INSIDE interface GigabitEthernet0/0.14 overload
+!
+!----------------------------------------------------------------------
+! Physical interfaces
+!----------------------------------------------------------------------
+interface GigabitEthernet0/0
+ description Trunk to WANRTR Gi0/0 (MAN + INET)
+ no ip address
+ no shutdown
+!
+interface GigabitEthernet0/1
+ description Trunk to CORESW1 Gi0/0 (DMZ, core, iBGP)
+ no ip address
+ no shutdown
+!
+!----------------------------------------------------------------------
+! Gi0/0.13 - MAN (dot1q 13) - OSPF area 8, MD5, point-to-point, nominal
+!----------------------------------------------------------------------
+interface GigabitEthernet0/0.13
+ description MAN to WANRTR Gi0/0.13 (nominal path)
+ encapsulation dot1Q 13
+ ip address 10.8.254.13 255.255.255.252
+ ip ospf network point-to-point
+ ip ospf authentication message-digest
+ ip ospf message-digest-key 1 md5 <OSPF_MD5_KEY>
+ ip ospf cost 10
+!
+!----------------------------------------------------------------------
+! Gi0/0.14 - INET (dot1q 14) - eBGP + NAT outside
+!----------------------------------------------------------------------
+interface GigabitEthernet0/0.14
+ description INET to WANRTR Gi0/0.14 (eBGP)
+ encapsulation dot1Q 14
+ ip address 91.8.222.97 255.255.255.252
+ ip nat outside
+!
+!----------------------------------------------------------------------
+! Gi0/1.30 - Public DMZ (dot1q 30) - HSRP primary
+!----------------------------------------------------------------------
+interface GigabitEthernet0/1.30
+ description DMZ publique to CORESW1 Gi0/0
+ encapsulation dot1Q 30
+ ip address 217.8.160.4 255.255.255.248
+ standby version 2
+ standby 30 ip 217.8.160.6
+ standby 30 priority 110
+ standby 30 preempt
+ standby 30 track 10 decrement 20
+!
+!----------------------------------------------------------------------
+! Gi0/1.100 - Core link (dot1q 100) - NAT inside
+!----------------------------------------------------------------------
+interface GigabitEthernet0/1.100
+ description Liaison coeur to CORESW1 Vlan100
+ encapsulation dot1Q 100
+ ip address 10.8.254.2 255.255.255.252
+ ip nat inside
+!
+!----------------------------------------------------------------------
+! Gi0/1.300 - iBGP peering with EDGE2 (dot1q 300, transits CORESW1/2)
+!----------------------------------------------------------------------
+interface GigabitEthernet0/1.300
+ description iBGP peering to EDGE2 Gi0/1.300
+ encapsulation dot1Q 300
+ ip address 10.8.254.9 255.255.255.252
+!
+!----------------------------------------------------------------------
+! Static route to the internal network via CORESW1
+!----------------------------------------------------------------------
+ip route 10.8.0.0 255.255.0.0 10.8.254.1
+!
+!----------------------------------------------------------------------
+! OSPF (process 1) - area 8 on the MAN link only
+! Static 10.8.0.0/16 is redistributed with a LOWER metric than EDGE2
+!----------------------------------------------------------------------
+ip prefix-list PL-HQ-LAN seq 10 permit 10.8.0.0/16
+!
+route-map RM-STATIC-TO-OSPF permit 10
+ match ip address prefix-list PL-HQ-LAN
+ set metric 100
+ set metric-type type-2
+!
+router ospf 1
+ router-id 10.8.254.13
+ passive-interface default
+ no passive-interface GigabitEthernet0/0.13
+ network 10.8.254.12 0.0.0.3 area 8
+ redistribute static subnets route-map RM-STATIC-TO-OSPF
+!
+!----------------------------------------------------------------------
+! BGP - AS 65816
+! - local-pref 200 on routes from WANRTR (EDGE2 uses 90)
+! - announces only the public DMZ 217.8.160.0/29 (no prepend)
+!----------------------------------------------------------------------
+ip prefix-list PL-OUT-INET seq 10 permit 217.8.160.0/29
+!
+route-map RM-INET-OUT permit 10
+ match ip address prefix-list PL-OUT-INET
+!
+route-map RM-INET-IN permit 10
+ set local-preference 200
+!
+router bgp 65816
+ bgp router-id 10.8.254.13
+ bgp log-neighbor-changes
+ !
+ neighbor 91.8.222.98 remote-as 65830
+ neighbor 91.8.222.98 description eBGP WANRTR INET
+ !
+ neighbor 10.8.254.10 remote-as 65816
+ neighbor 10.8.254.10 description iBGP EDGE2
+ !
+ address-family ipv4
+  network 217.8.160.0 mask 255.255.255.248
+  neighbor 91.8.222.98 activate
+  neighbor 91.8.222.98 route-map RM-INET-OUT out
+  neighbor 91.8.222.98 route-map RM-INET-IN in
+  neighbor 10.8.254.10 activate
+  neighbor 10.8.254.10 next-hop-self
+ exit-address-family
+!
+end
+!
+! ---------------------------- Verification ---------------------------
+! show ip ospf neighbor ; show ip ospf interface Gi0/0.13
+! show ip bgp summary ; show ip bgp 0.0.0.0
+! show standby brief  (EDGE1 must be Active, VIP 217.8.160.6)
+! show track 10 ; show ip nat translations ; show ip nat statistics

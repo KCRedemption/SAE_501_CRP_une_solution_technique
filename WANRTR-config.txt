@@ -1,0 +1,156 @@
+!======================================================================
+! WANRTR - Cisco IOS / IOS-XE configuration (VRF-lite: MAN + INET)
+! Items marked <...> or "ASSUMED" must be checked before use
+!======================================================================
+hostname WANRTR
+!
+vrf definition MAN
+ address-family ipv4
+ exit-address-family
+!
+vrf definition INET
+ address-family ipv4
+ exit-address-family
+!
+!----------------------------------------------------------------------
+! Gi0/0 - towards EDGE1
+!----------------------------------------------------------------------
+interface GigabitEthernet0/0
+ description Trunk to EDGE1 Gi0/0
+ no ip address
+ no shutdown
+!
+interface GigabitEthernet0/0.13
+ description MAN to EDGE1 Gi0/0.13 (nominal path)
+ encapsulation dot1Q 13
+ vrf forwarding MAN
+ ip address 10.8.254.14 255.255.255.252
+ ip ospf network point-to-point
+ ip ospf authentication message-digest
+ ip ospf message-digest-key 1 md5 <OSPF_MD5_KEY>
+ ip ospf cost 10
+!
+interface GigabitEthernet0/0.14
+ description INET to EDGE1 Gi0/0.14 (eBGP)
+ encapsulation dot1Q 14
+ vrf forwarding INET
+ ip address 91.8.222.98 255.255.255.252
+!
+!----------------------------------------------------------------------
+! Gi0/1 - towards EDGE2
+!----------------------------------------------------------------------
+interface GigabitEthernet0/1
+ description Trunk to EDGE2 Gi0/0
+ no ip address
+ no shutdown
+!
+interface GigabitEthernet0/1.15
+ description MAN to EDGE2 Gi0/0.15 (backup path, cost > EDGE1)
+ encapsulation dot1Q 15
+ vrf forwarding MAN
+ ip address 10.8.254.18 255.255.255.252
+ ip ospf network point-to-point
+ ip ospf authentication message-digest
+ ip ospf message-digest-key 1 md5 <OSPF_MD5_KEY>
+ ip ospf cost 1000
+!
+interface GigabitEthernet0/1.16
+ description INET to EDGE2 Gi0/0.16 (eBGP)
+ encapsulation dot1Q 16
+ vrf forwarding INET
+ ip address 31.8.126.14 255.255.255.252
+!
+!----------------------------------------------------------------------
+! Gi0/2 - towards REMFW (MAN)
+!----------------------------------------------------------------------
+interface GigabitEthernet0/2
+ description MAN to REMFW Gi1
+ vrf forwarding MAN
+ ip address 10.116.8.2 255.255.255.252
+ ip ospf network point-to-point
+ ip ospf authentication message-digest
+ ip ospf message-digest-key 1 md5 <OSPF_MD5_KEY>
+ ip ospf cost 10
+ no shutdown
+!
+!----------------------------------------------------------------------
+! Gi0/3 - Internet side (vmbr0)
+!----------------------------------------------------------------------
+interface GigabitEthernet0/3
+ description Internet (vmbr0)
+ vrf forwarding INET
+ ip address 8.8.8.6 255.255.255.248
+ no shutdown
+!
+! ASSUMED: Internet next hop on the /29 - replace with the real gateway
+ip route vrf INET 0.0.0.0 0.0.0.0 8.8.8.1
+!
+!----------------------------------------------------------------------
+! OSPF - VRF MAN, area 8, MD5, point-to-point
+!----------------------------------------------------------------------
+router ospf 1 vrf MAN
+ router-id 10.8.254.18
+ passive-interface default
+ no passive-interface GigabitEthernet0/0.13
+ no passive-interface GigabitEthernet0/1.15
+ no passive-interface GigabitEthernet0/2
+ network 10.8.254.12 0.0.0.3 area 8
+ network 10.8.254.16 0.0.0.3 area 8
+ network 10.116.8.0 0.0.0.3 area 8
+!
+!----------------------------------------------------------------------
+! BGP - VRF INET: AS 65830 <-> AS 65816 (EDGE1 + EDGE2)
+! - announces only 8.8.8.0/29 (bounded to /29) and a default route
+! - accepts only the public DMZ 217.8.160.0/29 from the EDGEs
+!----------------------------------------------------------------------
+ip prefix-list PL-TO-EDGE seq 10 permit 8.8.8.0/29
+ip prefix-list PL-TO-EDGE seq 20 permit 0.0.0.0/0
+!
+ip prefix-list PL-FROM-EDGE seq 10 permit 217.8.160.0/29
+!
+router bgp 65830
+ bgp router-id 8.8.8.6
+ bgp log-neighbor-changes
+ !
+ address-family ipv4 vrf INET
+  network 8.8.8.0 mask 255.255.255.248
+  !
+  neighbor 91.8.222.97 remote-as 65816
+  neighbor 91.8.222.97 description eBGP EDGE1
+  neighbor 91.8.222.97 activate
+  neighbor 91.8.222.97 default-originate
+  neighbor 91.8.222.97 prefix-list PL-FROM-EDGE in
+  neighbor 91.8.222.97 prefix-list PL-TO-EDGE out
+  !
+  neighbor 31.8.126.13 remote-as 65816
+  neighbor 31.8.126.13 description eBGP EDGE2
+  neighbor 31.8.126.13 activate
+  neighbor 31.8.126.13 default-originate
+  neighbor 31.8.126.13 prefix-list PL-FROM-EDGE in
+  neighbor 31.8.126.13 prefix-list PL-TO-EDGE out
+ exit-address-family
+!
+!----------------------------------------------------------------------
+! EEM - if Gi0/2 (link to REMFW) is shut down, bring it back up
+!       and print a message on the console and in the logs
+!----------------------------------------------------------------------
+logging console
+!
+event manager applet AUTO-NOSHUT-GI02
+ event syslog pattern "Interface GigabitEthernet0/2, changed state to administratively down"
+ action 1.0 cli command "enable"
+ action 2.0 cli command "configure terminal"
+ action 3.0 cli command "interface GigabitEthernet0/2"
+ action 4.0 cli command "no shutdown"
+ action 5.0 cli command "end"
+ action 6.0 syslog msg "EEM: Gi0/2 (link to REMFW) was shut down - re-enabled automatically"
+ action 7.0 puts "EEM: Gi0/2 (link to REMFW) was shut down - re-enabled automatically"
+!
+end
+!
+! ---------------------------- Verification ---------------------------
+! show ip ospf neighbor                    (VRF MAN: show ip ospf 1 neighbor)
+! show ip route vrf MAN ospf
+! show ip bgp vpnv4 vrf INET summary       (or: show ip bgp vrf INET summary)
+! show ip bgp vpnv4 vrf INET neighbors 91.8.222.97 advertised-routes
+! show event manager policy registered
